@@ -8,9 +8,10 @@ import "./ContractsRegistry1.sol";
 contract CRDependant is AbstractDependant {
     address public token;
 
-    function setDependencies(address contractsRegistry) external override dependant {
-        ContractsRegistry1 registry = ContractsRegistry1(contractsRegistry);
-
-        token = registry.getTokenContract();
+    function setDependencies(
+        address contractsRegistry_,
+        bytes calldata
+    ) external override dependant {
+        token = ContractsRegistry1(contractsRegistry_).getTokenContract();
     }
 }
