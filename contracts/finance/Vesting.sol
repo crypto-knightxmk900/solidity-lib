@@ -2,110 +2,69 @@
 pragma solidity ^0.8.4;
 
 import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
+import {MathUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/math/MathUpgradeable.sol";
 
 import {SafeERC20, IERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {EnumerableSet} from "@openzeppelin/contracts/utils/structs/EnumerableSet.sol";
 import {Counters} from "@openzeppelin/contracts/utils/Counters.sol";
 
-import {IVesting} from "./IVesting.sol";
-import {ISchedule} from "./ScheduleModules/ISchedule.sol";
-
-import {StringSet} from "../libs/data-structures/StringSet.sol";
 import {PRECISION} from "../utils/Globals.sol";
 
-abstract contract VestingWallet is IVesting, Initializable {
+abstract contract VestingWallet is Initializable {
+    using MathUpgradeable for uint256;
     using SafeERC20 for IERC20;
     using EnumerableSet for EnumerableSet.UintSet;
-    using StringSet for StringSet.Set;
     using Counters for Counters.Counter;
 
-    // structure of vesting object needed for creation
-    struct CreateVestingData {
+    struct Schedule {
+        uint256 startTime;
+        uint256 secondsInPeriod;
+        uint256 durationInPeriods;
+        uint256 cliffInPeriods;
+        uint256 allocationPercentagePerPeriod;
+        uint256 allocationPercentagePerVestingAmount;
+    }
+
+    struct BaseVesting {
         address beneficiary;
-        uint256 totalAmount;
-        string scheduleType;
-        bool isRevocable;
+        address vestingToken;
+        uint256 vestingAmount;
+        uint256 paidAmount;
+        Schedule schedule;
     }
 
-    // properties for creating vesting schedule
-    struct CreateSchedule {
-        string scheduleType;
-        ISchedule.Schedule baseInfo;
+    struct Vesting {
+        BaseVesting vestingData;
+        // function that will calculate vested amount
+        // schedule, total vesting amount, timestamp up to, timestamp current
+        function(Schedule memory, uint256, uint256, uint256)
+            internal
+            view
+            returns (uint256) calculate;
     }
-
-    uint256 public totalAmountInVestings;
-    IERC20 public vestingToken;
 
     Counters.Counter internal _counter;
 
-    mapping(uint256 id => VestingData) internal _vestings;
+    mapping(uint256 id => Vesting) internal _vestings;
     mapping(address beneficiary => EnumerableSet.UintSet) internal _beneficiaryIds;
 
-    StringSet.Set internal _scheduleTypes;
-    mapping(string scheduleType => ISchedule.Schedule) internal _scheduleByType;
-    mapping(string scheduleType => ISchedule.Schedule) internal _scheduleByAddress;
-
-    event VestingTokenSet(IERC20 token);
-    event VestingScheduleAdded(string scheduleType);
-    event VestingAdded(uint256 vestingId, address beneficiary);
-    event VestingRevoked(uint256 vestingId);
-    event VestingWithdraw(uint256 vestingId, uint256 amount);
-
     // initialization
-    function __VestingWallet_init(CreateSchedule[] memory schedules) internal onlyInitializing {
-        _initializeVestingSchedules(schedules);
+    function __VestingWallet_init() internal onlyInitializing {}
+
+    function getVesting(uint256 vestingId_) public view virtual returns (BaseVesting memory) {
+        return _vestings[vestingId_].vestingData;
     }
 
-    // initilizes default vesting schedules (here used as an example)
-    function _initializeVestingSchedules(CreateSchedule[] memory schedules) internal virtual {
-        for (uint i = 0; i < schedules.length; i++) {
-            _addVestingSchedule(schedules[i]);
+    // get vesting ids by beneficiary
+    function getVestings(address beneficiary_) public view virtual returns (BaseVesting[] memory) {
+        uint256[] memory _ids = _beneficiaryIds[beneficiary_].values();
+        BaseVesting[] memory _beneficiaryVestings = new BaseVesting[](_ids.length);
+
+        for (uint i = 0; i < _ids.length; i++) {
+            _beneficiaryVestings[i] = _vestings[i].vestingData;
         }
-    }
 
-    // add vesting schedule with your own properties
-    function _addVestingSchedule(CreateSchedule memory schedule_) internal virtual {
-        require(
-            schedule_.baseInfo.startTimestamp + schedule_.baseInfo.periodSeconds > block.timestamp,
-            "VestingWallet: final time is before current time"
-        );
-
-        string memory scheduleType = schedule_.scheduleType;
-
-        require(bytes(scheduleType).length > 0, "VestingWallet: type can not be empty");
-
-        _scheduleTypes.add(scheduleType);
-        _scheduleByType[scheduleType] = schedule_.baseInfo;
-
-        emit VestingScheduleAdded(scheduleType);
-    }
-
-    // get amount that is present on the contract but not allocated to vesting
-    function getAvailableTokensAmount() public view virtual returns (uint256) {
-        return vestingToken.balanceOf(address(this)) - (totalAmountInVestings);
-    }
-
-    // get available amount to withdraw
-    function getWithdrawableAmount(uint256 vestingId_) public view virtual returns (uint256) {
-        VestingData memory _vesting = getVesting(vestingId_);
-
-        require(_vesting.isActive, "VestingWallet: vesting is canceled");
-
-        return _getWithdrawableAmount(_vesting);
-    }
-
-    // get released amount at the moment
-    function getReleasedAmount(uint256 vestingId_) public view virtual returns (uint256) {
-        VestingData memory _vesting = getVesting(vestingId_);
-
-        require(_vesting.isActive, "VestingWallet: vesting is canceled");
-
-        return _getReleasedAmount(_vesting);
-    }
-
-    // get vesting info by vesting id
-    function getVesting(uint256 vestingId_) public view virtual returns (VestingData memory) {
-        return _vestings[vestingId_];
+        return _beneficiaryVestings;
     }
 
     // get vesting ids by beneficiary
@@ -113,132 +72,165 @@ abstract contract VestingWallet is IVesting, Initializable {
         return _beneficiaryIds[beneficiary_].values();
     }
 
-    // get vesting ids by beneficiary
-    function getVestings(address beneficiary_) public view virtual returns (VestingData[] memory) {
-        uint256[] memory _ids = _beneficiaryIds[beneficiary_].values();
-        VestingData[] memory _beneficiaryVestings = new VestingData[](_ids.length);
+    // get available amount to withdraw
+    function getWithdrawableAmount(
+        uint256 vestingId_,
+        uint256 timestampUpTo_,
+        uint256 timestampCurrent_
+    ) public view virtual returns (uint256) {
+        Vesting memory _vesting = _vestings[vestingId_];
+        return _getWithdrawableAmount(_vesting, timestampUpTo_, timestampCurrent_);
+    }
 
-        for (uint i = 0; i < _ids.length; i++) {
-            _beneficiaryVestings[i] = _vestings[i];
-        }
-
-        return _beneficiaryVestings;
+    // get vested amount at the moment
+    function getVestedAmount(
+        uint256 vestingId_,
+        uint256 timestampUpTo_,
+        uint256 timestampCurrent_
+    ) public view virtual returns (uint256) {
+        Vesting memory _vesting = _vestings[vestingId_];
+        return _getVestedAmount(_vesting, timestampUpTo_, timestampCurrent_);
     }
 
     // get available amount to withdraw
     function _getWithdrawableAmount(
-        VestingData memory _vesting
+        Vesting memory vesting_,
+        uint256 timestampUpTo_,
+        uint256 timestampCurrent_
     ) internal view virtual returns (uint256) {
-        return _calculateReleasedAmount(_vesting) - _vesting.paidAmount;
+        return
+            vesting_.calculate(
+                vesting_.vestingData.schedule,
+                vesting_.vestingData.vestingAmount,
+                timestampUpTo_,
+                timestampCurrent_
+            ) - vesting_.vestingData.paidAmount;
     }
 
     // get released amount at the moment
-    function _getReleasedAmount(
-        VestingData memory _vesting
+    function _getVestedAmount(
+        Vesting memory vesting_,
+        uint256 timestampUpTo_,
+        uint256 timestampCurrent_
     ) internal view virtual returns (uint256) {
-        return _calculateReleasedAmount(_vesting);
+        return
+            vesting_.calculate(
+                vesting_.vestingData.schedule,
+                vesting_.vestingData.vestingAmount,
+                timestampUpTo_,
+                timestampCurrent_
+            );
     }
 
-    // calculate released amount at the moment
-    function _calculateReleasedAmount(
-        VestingData memory vesting_
-    ) internal view virtual returns (uint256 _releasedAmount) {
-        require(
-            _scheduleTypes.contains(vesting_.scheduleType),
-            "VestingWallet: schedule type does not exist"
-        );
+    function _createVesting(
+        BaseVesting memory vesting_
+    ) internal virtual returns (uint256 _vestingId) {
+        _prepareVestingForCreation(vesting_);
 
-        ISchedule.Schedule storage _schedule = _scheduleByType[vesting_.scheduleType];
+        _vestingId = _counter.current();
 
-        if (_schedule.startTimestamp > block.timestamp) return _releasedAmount;
-
-        //_releasedAmount = calculate(_schedule, vesting_.totalAmount);
+        _vestings[_vestingId] = Vesting({vestingData: vesting_, calculate: _vestingCalculation});
     }
 
-    // set vesting token
-    function _setVestingToken(IERC20 token_) internal virtual {
-        require(address(token_) == address(0), "VestingWallet: token is already set");
+    function _createVesting(
+        Vesting memory vesting_
+    ) internal virtual returns (uint256 _vestingId) {
+        _prepareVestingForCreation(vesting_.vestingData);
 
-        vestingToken = token_;
+        _vestingId = _counter.current();
 
-        emit VestingTokenSet(token_);
-    }
-
-    // create vesting for multiple beneficiaries
-    function _createVestingBulk(CreateVestingData[] calldata vestings_) internal virtual {
-        for (uint256 i = 0; i < vestings_.length; i++) {
-            _createVesting(vestings_[i]);
-        }
+        _vestings[_vestingId] = vesting_;
     }
 
     // create vesting
-    function _createVesting(
-        CreateVestingData memory vesting_
-    ) internal virtual returns (uint256 _vestingId) {
-        require(vesting_.totalAmount > 0, "VestingWallet: cannot create vesting for zero amount");
+    function _prepareVestingForCreation(BaseVesting memory vesting_) internal virtual {
         require(
-            getAvailableTokensAmount() >= vesting_.totalAmount,
-            "VestingWallet: not enough tokens in vesting contract"
-        );
-        require(
-            _scheduleTypes.contains(vesting_.scheduleType),
-            "VestingWallet: schedule type does not exist"
+            vesting_.vestingAmount > 0,
+            "VestingWallet: cannot create vesting for zero amount"
         );
         require(
             vesting_.beneficiary != address(0),
             "VestingWallet: cannot create vesting for zero address"
         );
-
-        totalAmountInVestings += vesting_.totalAmount;
+        require(
+            vesting_.schedule.startTime +
+                vesting_.schedule.durationInPeriods *
+                vesting_.schedule.secondsInPeriod >
+                block.timestamp,
+            "VestingWallet: cannot create vesting for past date"
+        );
 
         _counter.increment();
 
         _beneficiaryIds[vesting_.beneficiary].add(_counter.current());
 
-        _vestings[_counter.current()] = VestingData({
-            isActive: true,
-            beneficiary: vesting_.beneficiary,
-            totalAmount: vesting_.totalAmount,
-            scheduleType: vesting_.scheduleType,
-            paidAmount: 0,
-            isRevocable: vesting_.isRevocable
+        _vestings[_counter.current()] = Vesting({
+            vestingData: vesting_,
+            calculate: _vestingCalculation
         });
 
-        emit VestingAdded(_vestingId, vesting_.beneficiary);
-    }
-
-    // revoke vesting and release locked tokens
-    function _revokeVesting(uint256 vestingId_) internal virtual {
-        VestingData storage _vesting = _vestings[vestingId_];
-
-        require(_vesting.isActive, "VestingWallet: vesting is revoked");
-        require(_vesting.isRevocable, "VestingWallet: vesting is not revocable");
-
-        _vesting.isActive = false;
-
-        uint256 _amountReleased = _vesting.totalAmount - _vesting.paidAmount;
-        totalAmountInVestings -= _amountReleased;
-
-        emit VestingRevoked(vestingId_);
+        // IERC20(vesting_.vestingToken).safeTransferFrom(
+        //     _vesting.vestingData.beneficiary,
+        //     address(this),
+        //     vesting_.vestingAmount
+        // );
     }
 
     // withdraw tokens from vesting and transfer to beneficiary
     function _withdrawFromVesting(uint256 vestingId_) internal virtual {
-        VestingData storage _vesting = _vestings[vestingId_];
+        Vesting storage _vesting = _vestings[vestingId_];
 
         require(
-            msg.sender == _vesting.beneficiary,
+            msg.sender == _vesting.vestingData.beneficiary,
             "VestingWallet: only befeciary can withdraw from his vesting"
         );
-        require(_vesting.isActive, "VestingWallet: vesting is revoked");
 
-        uint256 _amountToPay = _getWithdrawableAmount(_vesting);
+        uint256 _amountToPay = _getWithdrawableAmount(
+            _vesting,
+            _vesting.vestingData.schedule.startTime,
+            block.timestamp
+        );
 
-        _vesting.paidAmount += _amountToPay;
-        totalAmountInVestings -= _amountToPay;
+        _vesting.vestingData.paidAmount += _amountToPay;
 
-        vestingToken.safeTransfer(_vesting.beneficiary, _amountToPay);
+        // IERC20(_vesting.vestingData.vestingToken).safeTransfer(
+        //     _vesting.vestingData.beneficiary,
+        //     _amountToPay
+        // );
+    }
 
-        emit VestingWithdraw(vestingId_, _amountToPay);
+    // default implementation of vesting calculation
+    function _vestingCalculation(
+        Schedule memory schedule_,
+        uint256 vestingAmount_,
+        uint256 timestampUpTo_,
+        uint256 timestampCurrent_
+    ) internal view virtual returns (uint256 _vestedAmount) {
+        if (schedule_.startTime > timestampCurrent_) return _vestedAmount;
+
+        uint256 _elapsedPeriods = _calculateElapsedPeriods(schedule_, timestampUpTo_);
+
+        if (_elapsedPeriods <= schedule_.cliffInPeriods) return 0;
+
+        // amount we should get after vesting
+        uint256 _availableVestingAmount = (vestingAmount_ *
+            schedule_.allocationPercentagePerVestingAmount) / (PRECISION);
+
+        // amount we should get at the end of one period
+        uint256 _amountPerPeriod = (_availableVestingAmount *
+            schedule_.allocationPercentagePerPeriod) / (PRECISION);
+
+        _vestedAmount = (_amountPerPeriod * _elapsedPeriods).min(_availableVestingAmount);
+    }
+
+    // calculate elapsed periods
+    function _calculateElapsedPeriods(
+        Schedule memory schedule_,
+        uint256 timestampUpTo_
+    ) internal view virtual returns (uint256) {
+        return
+            timestampUpTo_ > schedule_.startTime
+                ? (timestampUpTo_ - schedule_.startTime) / (schedule_.secondsInPeriod)
+                : 0;
     }
 }
