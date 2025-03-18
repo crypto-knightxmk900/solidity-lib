@@ -19,6 +19,8 @@ describe("Groth16VerifierHelper", () => {
   ];
   const c = <[number, number]>[30, 40];
 
+  const proofPoints = { a, b, c };
+
   const pubSignals2 = [2, 4];
   const pubSignals3 = [3, 6, 9];
 
@@ -39,15 +41,25 @@ describe("Groth16VerifierHelper", () => {
 
   describe("verifyProof", () => {
     it("should correctly call verifyProof function", async () => {
-      const contractInterface = expect(
-        await verifierHelper.verifyProofStruct(await verifier3.getAddress(), { a, b, c }, pubSignals3),
+      expect(
+        await verifierHelper.verifyProofGroth16ProofStruct(await verifier3.getAddress(), {
+          proofPoints,
+          publicSignals: pubSignals3,
+        }),
       ).to.be.true;
-
+      expect(await verifierHelper.verifyProofPointsStruct(await verifier3.getAddress(), proofPoints, pubSignals3)).to.be
+        .true;
       expect(await verifierHelper.verifyProof(await verifier3.getAddress(), a, b, c, pubSignals3)).to.be.true;
 
       await verifier2.setVerifyResult(false);
 
-      expect(await verifierHelper.verifyProofStruct(await verifier2.getAddress(), { a, b, c }, pubSignals2)).to.be
+      expect(
+        await verifierHelper.verifyProofGroth16ProofStruct(await verifier2.getAddress(), {
+          proofPoints,
+          publicSignals: pubSignals2,
+        }),
+      ).to.be.false;
+      expect(await verifierHelper.verifyProofPointsStruct(await verifier2.getAddress(), proofPoints, pubSignals2)).to.be
         .false;
       expect(await verifierHelper.verifyProof(await verifier2.getAddress(), a, b, c, pubSignals2)).to.be.false;
     });
@@ -55,7 +67,15 @@ describe("Groth16VerifierHelper", () => {
     it("should get exception if failed to call verifyProof function", async () => {
       const wrongPubSignals = [1, 1, 2, 3];
 
-      await expect(verifierHelper.verifyProofStruct(await verifier2.getAddress(), { a, b, c }, wrongPubSignals))
+      await expect(
+        verifierHelper.verifyProofGroth16ProofStruct(await verifier2.getAddress(), {
+          proofPoints,
+          publicSignals: wrongPubSignals,
+        }),
+      )
+        .to.be.revertedWithCustomError(verifierHelper, "FailedToCallVerifyProof")
+        .withArgs();
+      await expect(verifierHelper.verifyProofPointsStruct(await verifier2.getAddress(), proofPoints, wrongPubSignals))
         .to.be.revertedWithCustomError(verifierHelper, "FailedToCallVerifyProof")
         .withArgs();
       await expect(verifierHelper.verifyProof(await verifier3.getAddress(), a, b, c, wrongPubSignals))
@@ -66,22 +86,48 @@ describe("Groth16VerifierHelper", () => {
 
   describe("verifyProofSafe", () => {
     it("should correctly call verifyProof function with additional checks", async () => {
-      expect(await verifierHelper.verifyProofStructSafe(await verifier3.getAddress(), { a, b, c }, pubSignals3, 3)).to
-        .be.true;
+      expect(
+        await verifierHelper.verifyProofGroth16ProofStructSafe(
+          await verifier3.getAddress(),
+          { proofPoints, publicSignals: pubSignals3 },
+          3,
+        ),
+      ).to.be.true;
+      expect(
+        await verifierHelper.verifyProofPointsStructSafe(await verifier3.getAddress(), proofPoints, pubSignals3, 3),
+      ).to.be.true;
       expect(await verifierHelper.verifyProofSafe(await verifier3.getAddress(), a, b, c, pubSignals3, 3)).to.be.true;
 
       await verifier2.setVerifyResult(false);
 
-      expect(await verifierHelper.verifyProofStructSafe(await verifier2.getAddress(), { a, b, c }, pubSignals2, 2)).to
-        .be.false;
+      expect(
+        await verifierHelper.verifyProofGroth16ProofStructSafe(
+          await verifier2.getAddress(),
+          { proofPoints, publicSignals: pubSignals2 },
+          2,
+        ),
+      ).to.be.false;
+      expect(
+        await verifierHelper.verifyProofPointsStructSafe(await verifier2.getAddress(), proofPoints, pubSignals2, 2),
+      ).to.be.false;
       expect(await verifierHelper.verifyProofSafe(await verifier2.getAddress(), a, b, c, pubSignals2, 2)).to.be.false;
     });
 
     it("should get an exception if it passes invalid public signals arr", async () => {
-      await expect(verifierHelper.verifyProofStructSafe(await verifier2.getAddress(), { a, b, c }, pubSignals2, 4))
+      await expect(
+        verifierHelper.verifyProofGroth16ProofStructSafe(
+          await verifier2.getAddress(),
+          { proofPoints, publicSignals: pubSignals2 },
+          4,
+        ),
+      )
         .to.be.revertedWithCustomError(verifierHelper, "InvalidPublicSignalsCount")
         .withArgs(pubSignals2.length, 4);
-
+      await expect(
+        verifierHelper.verifyProofPointsStructSafe(await verifier2.getAddress(), proofPoints, pubSignals2, 4),
+      )
+        .to.be.revertedWithCustomError(verifierHelper, "InvalidPublicSignalsCount")
+        .withArgs(pubSignals2.length, 4);
       await expect(verifierHelper.verifyProofSafe(await verifier3.getAddress(), a, b, c, pubSignals3, 4))
         .to.be.revertedWithCustomError(verifierHelper, "InvalidPublicSignalsCount")
         .withArgs(pubSignals3.length, 4);
